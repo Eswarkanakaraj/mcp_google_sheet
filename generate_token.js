@@ -31,7 +31,11 @@ const oAuth2Client = new google.auth.OAuth2(CLIENT_ID, CLIENT_SECRET, REDIRECT_U
 const authUrl = oAuth2Client.generateAuthUrl({
   access_type: 'offline', // Crucial: This gets the refresh_token!
   prompt: 'consent',      // Crucial: Forces Google to give a new refresh_token
-  scope: ['https://www.googleapis.com/auth/spreadsheets'],
+  scope: [
+    'https://www.googleapis.com/auth/spreadsheets',   // read/write sheet cells
+    'https://www.googleapis.com/auth/drive.readonly', // list_spreadsheets: see which spreadsheets exist
+    'https://www.googleapis.com/auth/drive.file',     // move/share spreadsheets this server creates
+  ],
 });
 
 console.log('===================================================');

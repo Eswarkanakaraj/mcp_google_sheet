@@ -10,13 +10,14 @@ A powerful **Model Context Protocol (MCP)** server that connects any AI assistan
 
 | Feature | Description |
 |---|---|
-| 📖 **Read Data** | Read any range of cells from any sheet tab |
-| ✏️ **Write Data** | Insert or update rows using A1 notation |
-| 🎨 **Format Cells** | Apply font families across any cell range |
-| 📋 **Dropdown Validation** | Add data validation dropdowns to columns |
-| 🗑️ **Remove Validation** | Remove dropdown rules from columns |
-| ➕ **Create Tabs** | Create new sheet tabs inside your spreadsheet |
-| 🔄 **Auto Token Refresh** | Access tokens refresh automatically — zero manual work |
+| 📖 **Read & Search** | Read any range (with a safe row/size limit) or search a tab for text |
+| ✏️ **Write Data** | Overwrite ranges, update several ranges at once, or append rows |
+| 🎨 **Format Cells** | Font, size, bold, italic, text and background colour, alignment, wrapping |
+| 📋 **Dropdown Validation** | Add and copy dropdown rules |
+| 🗂️ **Manage Tabs** | Create, rename and delete tabs, freeze rows and columns |
+| 📂 **Drive** | List spreadsheets, create them in a folder, share them |
+| 🛡️ **Safety Hints** | Each tool tells the AI client whether it only reads, can destroy data, or contacts other people |
+| 🔄 **Auto Token Refresh** | Access tokens refresh automatically, with no manual work |
 
 ---
 
@@ -43,12 +44,15 @@ graph LR
 
 ```
 MCP_GOOGLE_SHEET/
-├── mcp_server.js          # Main MCP server — registers tools & handles requests
+├── mcp_server.js          # Starts the MCP server, reads .env, keeps tokens fresh
+├── tools.js               # All 19 tool definitions (with safety hints) and their code
+├── sheet_helpers.js       # Small pure helpers (tab lookup, A1 quoting, formatting, search)
 ├── generate_token.js      # One-time OAuth helper — generates initial tokens
+├── test/                  # Automated tests (run with: npm test)
 ├── .env                   # Your credentials & tokens (never committed to git)
 ├── .env.example           # Template for new users
 ├── .gitignore             # Ensures .env stays private
-├── package.json           # Node.js dependencies
+├── package.json           # Node.js dependencies and scripts
 └── README.md              # This file
 ```
 
@@ -84,11 +88,11 @@ You need to create OAuth 2.0 credentials in the Google Cloud Console so the serv
 2. Click **Select a Project** → **New Project**.
 3. Name it (e.g., `MCP Sheet Sync`) and click **Create**.
 
-#### 2.2 — Enable the Google Sheets API
+#### 2.2 — Enable the Google Sheets API and the Google Drive API
 
 1. In your new project, navigate to **APIs & Services → Library**.
-2. Search for **Google Sheets API**.
-3. Click **Enable**.
+2. Search for **Google Sheets API** and click **Enable**.
+3. Search for **Google Drive API** and click **Enable**. (Needed by `list_spreadsheets`, moving a new spreadsheet into a folder, and `share_spreadsheet`.)
 
 #### 2.3 — Configure OAuth Consent Screen
 
@@ -100,7 +104,10 @@ You need to create OAuth 2.0 credentials in the Google Cloud Console so the serv
 4. Under **Scopes**, click **Add or Remove Scopes** and add:
    ```
    https://www.googleapis.com/auth/spreadsheets
+   https://www.googleapis.com/auth/drive.readonly
+   https://www.googleapis.com/auth/drive.file
    ```
+   (`generate_token.js` asks Google for these three.)
 5. Under **Test Users**, add your own Google email.
 6. Click **Save and Continue**.
 
@@ -257,203 +264,52 @@ flowchart TD
 
 ---
 
-## 🧰 Available MCP Tools (22 Total)
+## 🧰 Available MCP Tools (19 Total)
 
-The server exposes 22 powerful tools to interact with Google Sheets and Google Drive. If `spreadsheet_id` is omitted in any tool, the server automatically falls back to the default `sheet_id` configured in your `.env`.
+If `spreadsheet_id` is left out, every tool uses the default `sheet_id` from your `.env`. Tabs are chosen by **name** (`sheet`); the match ignores upper/lower case and a missing trailing space, and an unknown name returns the list of real tab names.
 
----
+Each tool also carries **safety hints** that MCP clients can use to decide when to ask you first: *read-only*, *destructive* (overwrites or deletes), or *open-world* (contacts other people).
 
-### 📂 1. Spreadsheet & Drive Management
+### 📖 Reading
+| Tool | What it does | Notes |
+|---|---|---|
+| `list_sheets` | Lists the tab names of a spreadsheet | read-only |
+| `get_sheet_data` | Reads a range or a whole tab | read-only. Returns at most **200 rows and ~40,000 characters** per call (`max_rows` changes the row limit). When rows are left out, the result gives the exact range for the next chunk |
+| `find_in_sheet` | Finds text in a tab and returns cell positions like `C12` | read-only. Options: `column`, `match_case`, `max_results` |
+| `list_spreadsheets` | Lists your spreadsheets, optionally in one folder | read-only. Needs the Drive read permission |
 
-#### `list_spreadsheets`
-Lists Google Spreadsheets accessible by your account, optionally inside a specific folder.
-* **Parameters:**
-  * `folder_id` *(string, optional)*: Google Drive folder ID to search in.
-* **Example prompt:** `"List all spreadsheets in my Drive folder '1A2b3C...'"`
+### ✏️ Writing
+| Tool | What it does | Notes |
+|---|---|---|
+| `update_cells` | Writes a 2D array into a range | **destructive**: overwrites existing values |
+| `batch_update_cells` | Writes several ranges in one call | **destructive** |
+| `append_rows` | Adds rows after the last row with data | does not overwrite |
+| `clear_range` | Erases the values in a range (formatting stays) | **destructive**. `range` is required, so a whole tab is never cleared by accident |
 
-#### `create_spreadsheet`
-Creates a brand new Google Spreadsheet, optionally placing it inside a specific Drive folder.
-* **Parameters:**
-  * `title` *(string, required)*: The title of the spreadsheet (e.g. `'Quarterly Report'`).
-  * `folder_id` *(string, optional)*: Google Drive folder ID to place the spreadsheet in.
-* **Example prompt:** `"Create a new spreadsheet called 'Marketing Q3' inside folder '1aBcDe...'"`
+### 🗂️ Tabs
+| Tool | What it does | Notes |
+|---|---|---|
+| `create_sheet` | Adds a tab | |
+| `rename_sheet` | Renames a tab | |
+| `delete_sheet` | Deletes a tab and everything in it | **destructive**. You must also pass `confirm_name` equal to the tab name |
+| `freeze_panes` | Freezes top rows and/or left columns (`0` = unfreeze) | |
 
-#### `share_spreadsheet`
-Shares a spreadsheet with specific Google accounts and assigns permissions.
-* **Parameters:**
-  * `spreadsheet_id` *(string, optional)*: Target spreadsheet ID.
-  * `recipients` *(array of objects, required)*: List of `[{ "email_address": "user@example.com", "role": "writer" }]` (roles: `reader`, `commenter`, `writer`).
-  * `send_notification` *(boolean, optional, default: true)*: Whether to email the recipients.
-* **Example prompt:** `"Share this spreadsheet with john@example.com as a writer and jane@example.com as a reader."`
+### 🎨 Formatting & validation
+| Tool | What it does | Notes |
+|---|---|---|
+| `format_google_sheet` | Font family, font size, bold, italic, text colour, background colour, alignment, wrapping | Only the options you pass are changed. Colours are hex, like `#FFCC00`. Rows and columns are 0-based |
+| `add_dropdown_validation` | Adds a dropdown to a column range | **destructive** (replaces existing validation) |
+| `copy_data_validation` | Copies dropdown rules from one range to another | **destructive** |
+| `set_value_colors` | Colours a column by cell value (e.g. Pass green, Fail red) | **destructive** (replaces earlier value colours on the same cells) |
+| `set_column_widths` | Sets column widths in pixels | |
 
----
+### 📂 Drive
+| Tool | What it does | Notes |
+|---|---|---|
+| `create_spreadsheet` | Creates a spreadsheet, optionally in a Drive folder | Moving into a folder needs the Drive permission |
+| `share_spreadsheet` | Shares a spreadsheet with people and roles | **Sends emails** unless `send_notification` is false. With the default permissions it only works on spreadsheets this server created |
 
-### 🗂️ 2. Sheet / Tab Operations
-
-#### `list_sheets`
-Lists the titles of all sheet tabs inside a spreadsheet.
-* **Parameters:**
-  * `spreadsheet_id` *(string, optional)*: Target spreadsheet ID.
-* **Example prompt:** `"What are the tab names in my current spreadsheet?"`
-
-#### `create_sheet`
-Creates a new sheet tab in a spreadsheet.
-* **Parameters:**
-  * `spreadsheet_id` *(string, optional)*: Target spreadsheet ID.
-  * `title` *(string, required)*: Name of the new tab.
-* **Example prompt:** `"Add a new tab called 'Invoices' to the spreadsheet."`
-
-#### `rename_sheet`
-Renames an existing sheet tab.
-* **Parameters:**
-  * `spreadsheet` *(string, optional)*: Target spreadsheet ID.
-  * `sheet` *(string, required)*: Current tab name (e.g. `'Sheet1'`).
-  * `new_name` *(string, required)*: New tab name (e.g. `'Dashboard'`).
-* **Example prompt:** `"Rename the tab 'Sheet1' to 'Active Users'."`
-
-#### `copy_sheet`
-Duplicates a sheet tab from a source spreadsheet to a destination spreadsheet, optionally renaming it.
-* **Parameters:**
-  * `src_spreadsheet` *(string, optional)*: Source spreadsheet ID.
-  * `src_sheet` *(string, required)*: Source tab name.
-  * `dst_spreadsheet` *(string, required)*: Destination spreadsheet ID.
-  * `dst_sheet` *(string, optional)*: Desired name in the destination spreadsheet.
-* **Example prompt:** `"Copy the 'Templates' tab from this sheet into spreadsheet '1zXyW...' and rename it 'June Form'."`
-
-#### `create_sheet_tab` *(Backward Compatibility)*
-Creates a new sheet tab inside the default spreadsheet.
-* **Parameters:**
-  * `title` *(string, required)*: Name of the new tab.
-
----
-
-### 📖 3. Reading Data
-
-#### `get_sheet_data`
-Reads cell values from a sheet tab. Can optionally fetch full styling, metadata, and formulas.
-* **Parameters:**
-  * `spreadsheet_id` *(string, optional)*: Target spreadsheet ID.
-  * `sheet` *(string, required)*: Name of the tab (e.g. `'Sheet1'`).
-  * `range` *(string, optional)*: A1 notation range (e.g. `'A1:C50'`). If omitted, reads the entire tab.
-  * `include_grid_data` *(boolean, optional, default: false)*: If true, returns detailed cell metadata, formulas, and formatting.
-* **Example prompt:** `"Fetch all columns A to D from the 'Users' tab, including formatting."`
-
-#### `get_sheet_formulas`
-Reads only the underlying formulas in a range.
-* **Parameters:**
-  * `spreadsheet_id` *(string, optional)*: Target spreadsheet ID.
-  * `sheet` *(string, required)*: Tab name.
-  * `range` *(string, optional)*: A1 range. If omitted, reads all formulas in the tab.
-* **Example prompt:** `"Show me the formulas used in column F of sheet 'Financials'."`
-
-#### `get_multiple_sheet_data`
-Fetches cell values from multiple different ranges/tabs/spreadsheets in a single request.
-* **Parameters:**
-  * `queries` *(array of objects, required)*: List of `[{ "spreadsheet_id": "optional", "sheet": "Sheet1", "range": "A1:B2" }]`.
-* **Example prompt:** `"Read range A1:B10 in 'Sheet1' and range D5:E10 in 'Sheet2' at the same time."`
-
-#### `get_multiple_spreadsheet_summary`
-Fetches titles, tab names, headers, and the first few rows of multiple spreadsheets in a single call (great for high-level folder audits).
-* **Parameters:**
-  * `spreadsheet_ids` *(array of strings, required)*: List of spreadsheet IDs.
-  * `rows_to_fetch` *(integer, optional, default: 5)*: Number of rows to fetch as preview.
-* **Example prompt:** `"Summarize the spreadsheets '1aBc...', '1dEf...', and '1gHi...'."`
-
-#### `read_google_sheet` *(Backward Compatibility)*
-Reads range values from the default configured spreadsheet.
-* **Parameters:**
-  * `range` *(string, required)*: A1 notation range.
-
----
-
-### ✍️ 4. Writing & Formatting Data
-
-#### `update_cells`
-Writes a 2D array of values directly to a specific range (overwrites existing values).
-* **Parameters:**
-  * `spreadsheet_id` *(string, optional)*: Target spreadsheet ID.
-  * `sheet` *(string, required)*: Tab name.
-  * `range` *(string, required)*: A1 range (e.g. `'A1:B2'`).
-  * `data` *(2D array, required)*: Array of arrays (e.g. `[[1, 2], [3, 4]]`).
-* **Example prompt:** `"Put the numbers 10, 20 in Row 2, columns A and B of tab 'Metrics'."`
-
-#### `batch_update_cells`
-Writes values to multiple non-contiguous ranges/tabs in a single API call.
-* **Parameters:**
-  * `spreadsheet_id` *(string, optional)*: Target spreadsheet ID.
-  * `sheet` *(string, required)*: Tab name.
-  * `ranges` *(object, required)*: Dictionary mapping A1 ranges to 2D arrays (e.g. `{ "A1:B2": [[1,2],[3,4]], "D5": [["Hello"]] }`).
-* **Example prompt:** `"Write 'John' to A1, 'Doe' to B1, and 'Manager' to E5 in the 'Staff' sheet."`
-
-#### `update_google_sheet` *(Backward Compatibility)*
-Appends/updates a single row of values inside the default spreadsheet.
-* **Parameters:**
-  * `range` *(string, required)*: A1 range.
-  * `values` *(string[])*: Array of string values.
-
-#### `format_google_sheet` *(Backward Compatibility)*
-Sets font family (e.g. `'Inter'`) for a range of cells in the default spreadsheet.
-* **Parameters:**
-  * `fontFamily` *(string, required)*: Font name.
-  * `sheetId` *(integer)*, `startRowIndex` *(integer)*, `endRowIndex` *(integer)*, `startColumnIndex` *(integer)*, `endColumnIndex` *(integer)*.
-
----
-
-### 📊 5. Row & Column Management
-
-#### `add_rows`
-Inserts empty rows at a specific index.
-* **Parameters:**
-  * `spreadsheet_id` *(string, optional)*: Target spreadsheet ID.
-  * `sheet` *(string, required)*: Tab name.
-  * `count` *(integer, required)*: Number of empty rows to insert.
-  * `start_row` *(integer, optional, default: 0)*: 0-based row index to start inserting.
-* **Example prompt:** `"Insert 10 empty rows starting at row 5 in sheet 'Logs'."`
-
-#### `add_columns`
-Inserts empty columns at a specific index.
-* **Parameters:**
-  * `spreadsheet_id` *(string, optional)*: Target spreadsheet ID.
-  * `sheet` *(string, required)*: Tab name.
-  * `count` *(integer, required)*: Number of empty columns to insert.
-  * `start_column` *(integer, optional, default: 0)*: 0-based column index to start inserting.
-* **Example prompt:** `"Insert 3 empty columns starting at column D (index 3) in sheet 'Report'."`
-
----
-
-### 🚦 6. Data Validation
-
-#### `add_dropdown_validation` *(Backward Compatibility)*
-Applies data validation dropdown list constraints to a column range.
-* **Parameters:**
-  * `columnIndex` *(integer, required)*: 0-based column index.
-  * `options` *(string[], required)*: List of options.
-  * `sheetId` *(integer)*, `startRowIndex` *(integer)*, `endRowIndex` *(integer)*.
-* **Example prompt:** `"Make a dropdown in Column C with options: 'Paid', 'Unpaid'."`
-
-#### `remove_dropdown_validation` *(Backward Compatibility)*
-Clears dropdown rules from a column.
-* **Parameters:**
-  * `columnIndex` *(integer, required)*: 0-based column index.
-  * `sheetId` *(integer)*, `startRowIndex` *(integer)*, `endRowIndex` *(integer)*.
-
----
-
-### 📈 7. Visualizations
-
-#### `add_chart`
-Creates and embeds a beautiful chart (column, bar, line, pie, etc.) directly into a spreadsheet tab.
-* **Parameters:**
-  * `spreadsheet_id` *(string, optional)*: Target spreadsheet ID.
-  * `sheet` *(string, required)*: Name of the sheet containing data.
-  * `chart_type` *(string, required)*: Chart type (`COLUMN`, `BAR`, `LINE`, `AREA`, `PIE`, `SCATTER`, `COMBO`, `HISTOGRAM`).
-  * `data_range` *(string, required)*: A1 range (e.g. `'A1:C10'`). The first row is treated as headers, first column as categories (X-axis).
-  * `title` *(string, optional)*: Chart title.
-  * `x_axis_label` *(string, optional)*: X-axis title.
-  * `y_axis_label` *(string, optional)*: Y-axis title.
-  * `position_x` / `position_y` *(integer, optional)*: Placement offsets.
-  * `width` / `height` *(integer, optional)*: Chart dimensions.
-* **Example prompt:** `"Create a COLUMN chart in 'Sales' using data from A1:B12. Title it '2026 Monthly Revenue', label X-axis as 'Months' and Y-axis as 'Earnings'."`
+**Example prompts:** *"Find every task about downtime in column B."* · *"Add these two rows to the Tasks tab."* · *"Make row 1 bold with a grey background and freeze it."*
 
 ---
 
@@ -560,7 +416,9 @@ sequenceDiagram
 
 | File | Purpose | When does it run? |
 |---|---|---|
-| `mcp_server.js` | The main server. Registers 6 tools, handles every AI request, talks to Google, auto-refreshes tokens | Every time the AI uses a tool (runs continuously in the background) |
+| `mcp_server.js` | Starts the server, reads `.env`, keeps tokens fresh, and passes each request to `tools.js` | Runs continuously in the background |
+| `tools.js` | The 19 tool definitions and the code behind them | Every time the AI uses a tool |
+| `sheet_helpers.js` | Small helper functions (tab lookup, formatting, search) | Used by `tools.js` |
 | `generate_token.js` | Helper script. Opens a local web server, redirects you to Google login, catches the callback, saves tokens | **Only once** during initial setup (or if you revoke access) |
 | `.env` | Stores your credentials and tokens | Read by both scripts. Updated automatically when tokens refresh |
 | `.env.example` | Template showing what keys are needed | Never runs — just a reference for new users |
@@ -569,183 +427,49 @@ sequenceDiagram
 
 ## 🔧 Customization Guide
 
-The 6 tools included in this project are designed for a specific use case (task tracking with dropdowns). But **you can easily add your own tools** or modify existing ones.
+You can add your own tools. Every tool lives in `tools.js` and has three parts, plus a test.
 
-### Understanding the Tool Structure
+### Adding a tool
 
-Every tool in `mcp_server.js` has exactly 3 parts:
+1. **Definition.** Add an entry to `TOOL_DEFINITIONS`: `name`, `description`, `inputSchema`, and `annotations` made with `hints(...)`. Set `readOnly`, `destructive` and `openWorld` honestly, because AI clients use them to decide when to ask you first.
+2. **Code.** Add a function with the same name to `HANDLERS`. It receives `(args, { sheets, drive, defaultSpreadsheetId })` and returns `json(...)` or `message(...)`. Throw an `Error` for bad input; the server turns it into a readable error for the AI.
+3. **Tab names.** Use `resolveTabTitle(...)` for tools that take an A1 range, and `resolveSheetId(...)` for tools that need the numeric tab ID.
+4. **Test.** Add a test to `test/tools.test.js` using the fake Google client in `test/fake_google.js`. It records every call, so the test can check exactly what would be sent to Google.
 
-```mermaid
-graph TD
-    A["1️⃣ Tool Registration<br/>(ListToolsRequestSchema)<br/>Tells the AI what tools exist"] --> B["2️⃣ Tool Handler<br/>(CallToolRequestSchema)<br/>Runs when AI calls the tool"]
-    B --> C["3️⃣ Google API Call<br/>Actually talks to Google Sheets"]
+Run the tests with:
 
-    style A fill:#6366f1,stroke:#4f46e5,color:#fff
-    style B fill:#f59e0b,stroke:#d97706,color:#fff
-    style C fill:#10b981,stroke:#059669,color:#fff
+```bash
+npm test
 ```
 
-### Example: Adding a New Tool — `delete_rows`
-
-Let's say you want a tool that **deletes rows** from your sheet. Here is exactly how to do it:
-
-**Step 1 — Register the tool** (inside the `ListToolsRequestSchema` handler, add to the `tools` array):
-
-```javascript
-{
-  name: "delete_rows",
-  description: "Deletes a range of rows from a Google Sheet tab.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      sheetId: {
-        type: "integer",
-        description: "The sheet tab ID. Default is 0 (first tab)."
-      },
-      startRowIndex: {
-        type: "integer",
-        description: "The starting row index (0-based). e.g., 4 means Row 5."
-      },
-      endRowIndex: {
-        type: "integer",
-        description: "The ending row index (exclusive). e.g., 7 deletes up to Row 7."
-      }
-    },
-    required: ["startRowIndex", "endRowIndex"]
-  }
-}
-```
-
-**Step 2 — Add the handler** (inside the `CallToolRequestSchema` handler):
-
-```javascript
-if (request.params.name === "delete_rows") {
-  const sheetId = request.params.arguments.sheetId || 0;
-  const startRowIndex = request.params.arguments.startRowIndex;
-  const endRowIndex = request.params.arguments.endRowIndex;
-
-  const requests = [
-    {
-      deleteDimension: {
-        range: {
-          sheetId: sheetId,
-          dimension: "ROWS",
-          startIndex: startRowIndex,
-          endIndex: endRowIndex,
-        },
-      },
-    },
-  ];
-
-  const result = await sheets.spreadsheets.batchUpdate({
-    spreadsheetId: SPREADSHEET_ID,
-    resource: { requests },
-  });
-
-  return {
-    content: [
-      {
-        type: "text",
-        text: `Success! Rows ${startRowIndex} to ${endRowIndex} deleted.`,
-      },
-    ],
-  };
-}
-```
-
-**Step 3 — Add the tool name to the request filter** (the `if` block at the top of `CallToolRequestSchema`):
-
-```javascript
-request.params.name === "delete_rows" ||
-```
-
-**That's it!** Restart your AI assistant and you can now say: *"Delete rows 10 to 15 from my Tasks sheet."*
-
-### Example: Adding a New Tool — `append_row`
-
-If you want a tool that automatically appends data to the **next empty row** (instead of specifying a range):
-
-```javascript
-// Registration:
-{
-  name: "append_row",
-  description: "Appends a new row of data to the end of a sheet.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      sheetName: {
-        type: "string",
-        description: "The sheet tab name. e.g., 'Sheet1'"
-      },
-      values: {
-        type: "array",
-        items: { type: "string" },
-        description: "Array of values to append as a new row."
-      }
-    },
-    required: ["sheetName", "values"]
-  }
-}
-
-// Handler:
-if (request.params.name === "append_row") {
-  const sheetName = request.params.arguments.sheetName;
-  const values = request.params.arguments.values;
-
-  const result = await sheets.spreadsheets.values.append({
-    spreadsheetId: SPREADSHEET_ID,
-    range: `${sheetName}!A1`,
-    valueInputOption: "USER_ENTERED",
-    insertDataOption: "INSERT_ROWS",
-    resource: { values: [values] },
-  });
-
-  return {
-    content: [
-      {
-        type: "text",
-        text: `Success! Row appended to ${sheetName}.`,
-      },
-    ],
-  };
-}
-```
-
-### More Tool Ideas You Can Build
-
-| Tool Idea | Google Sheets API Method | Description |
-|---|---|---|
-| `bold_cells` | `batchUpdate` → `repeatCell` | Make text bold in a range |
-| `set_background_color` | `batchUpdate` → `repeatCell` | Change cell background color |
-| `merge_cells` | `batchUpdate` → `mergeCells` | Merge a range of cells |
-| `auto_resize_columns` | `batchUpdate` → `autoResizeDimensions` | Auto-fit column widths |
-| `protect_range` | `batchUpdate` → `addProtectedRange` | Lock cells from editing |
-| `get_sheet_metadata` | `spreadsheets.get` | Get all tab names and IDs |
-| `duplicate_sheet_tab` | `batchUpdate` → `duplicateSheet` | Clone a tab |
-| `sort_range` | `batchUpdate` → `sortRange` | Sort rows by a column |
-| `clear_range` | `spreadsheets.values.clear` | Clear all data in a range |
-| `find_and_replace` | `batchUpdate` → `findReplace` | Search and replace text |
+### More ideas
+| Idea | Google API call |
+|---|---|
+| Insert or delete rows and columns | `batchUpdate` → `insertDimension` / `deleteDimension` |
+| Find and replace | `batchUpdate` → `findReplace` |
+| Charts | `batchUpdate` → `addChart` |
+| Sort a range | `batchUpdate` → `sortRange` |
+| Merge cells | `batchUpdate` → `mergeCells` |
 
 > **📖 Reference:** All available operations are documented in the [Google Sheets API Reference](https://developers.google.com/sheets/api/reference/rest).
 
 ### Changing the Google API Scope
 
-If you want to extend this server beyond Google Sheets (e.g., Google Drive, Google Calendar), you need to:
+The scopes are set in `generate_token.js`:
 
-1. **Enable the additional API** in Google Cloud Console (APIs & Services → Library).
-2. **Update the scope** in `generate_token.js` (line 34):
-   ```javascript
-   // Current (Sheets only):
-   scope: ['https://www.googleapis.com/auth/spreadsheets'],
+```javascript
+scope: [
+  'https://www.googleapis.com/auth/spreadsheets',   // read/write sheet cells
+  'https://www.googleapis.com/auth/drive.readonly', // list_spreadsheets
+  'https://www.googleapis.com/auth/drive.file',     // move/share spreadsheets this server creates
+],
+```
 
-   // Extended (Sheets + Drive):
-   scope: [
-     'https://www.googleapis.com/auth/spreadsheets',
-     'https://www.googleapis.com/auth/drive',
-   ],
-   ```
-3. **Re-run** `node generate_token.js` to get a new token with the expanded permissions.
-4. **Add new tool handlers** in `mcp_server.js` using the relevant Google API client (e.g., `google.drive({ version: 'v3', auth: oAuth2Client })`).
+If a tool needs more (for example `share_spreadsheet` on spreadsheets you created by hand needs the full `https://www.googleapis.com/auth/drive` scope):
+
+1. Enable the API in Google Cloud Console (APIs & Services → Library).
+2. Add the scope in `generate_token.js` and in the OAuth Consent Screen.
+3. Re-run `node generate_token.js` to get a new token with the new permissions.
 
 ---
 
@@ -811,6 +535,8 @@ Give the AI your column mapping so it knows where to write:
 | `Error: Token has been expired or revoked` | Re-run `node generate_token.js`. Consider publishing your app in Google Cloud to prevent expiry |
 | Tokens keep expiring every 7 days | Your Google Cloud app is in "Testing" mode. Go to OAuth Consent Screen → click **PUBLISH APP** |
 | `Port 3000 already in use` | Another process is using port 3000. Kill it with `npx kill-port 3000` or close the other terminal |
+| `Request had insufficient authentication scopes` | The token was made before the Drive permissions were added. Re-run `node generate_token.js` and approve the new permissions |
+| `Sheet tab named '...' not found` | The error lists the real tab names. Copy one of them |
 | MCP server not showing in AI assistant | Double-check the path in `mcp_config.json` and restart your AI assistant |
 
 ---
